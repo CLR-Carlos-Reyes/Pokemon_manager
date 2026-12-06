@@ -94,6 +94,30 @@ async function getCardById(cardId) {
   return card;
 }
 
+// TCGdex's card list is sorted by id (alphabetically), not by date, so we rank results ourselves.
+// Set ids start with their era, newest first: me01 (Mega Evolution), sv03, swsh12, sm11, xy5, base1...
+const ERAS = ['me', 'sv', 'swsh', 'sm', 'xy', 'bw', 'col', 'hgss', 'pl', 'dp', 'pop', 'ex', 'ecard', 'neo', 'si', 'gym', 'base', 'wp'];
+const setIdOf = (cardId) => cardId.slice(0, cardId.lastIndexOf('-'));
+function eraRank(setId) {
+  // longest matching prefix wins (so "swsh" isn't mistaken for something shorter)
+  let best = { rank: ERAS.length, len: 0 };
+  ERAS.forEach((era, i) => {
+    if (setId.startsWith(era) && era.length > best.len) best = { rank: i, len: era.length };
+  });
+  return best.rank;
+}
+const isPromo = (setId) => /p$/.test(setId); // swshp, smp, xyp, svp...
+function compareBriefs(a, b) {
+  const sa = setIdOf(a.id);
+  const sb = setIdOf(b.id);
+  return (
+    eraRank(sa) - eraRank(sb) || // newer era first
+    Number(isPromo(sa)) - Number(isPromo(sb)) || // main sets before promos
+    sb.localeCompare(sa, 'en', { numeric: true }) || // newer set within the era first (sv10 before sv02)
+    String(a.localId).localeCompare(String(b.localId), 'en', { numeric: true })
+  );
+}
+
 // Search cards by name (and/or set). Returns full card objects.
 async function searchCards(text, { setId, pageSize = 24 } = {}) {
   const name = (text || '').trim();
@@ -112,8 +136,8 @@ async function searchCards(text, { setId, pageSize = 24 } = {}) {
   // only keep cards that have an image, and skip TCG Pocket (the phone game) cards,
   // whose ids start with a capital letter (A1-036, P-A-005...). Physical sets are lowercase (base1-4).
   briefs = briefs.filter((c) => c.image && !/^[A-Z]/.test(c.id));
-  // for a name search, take the newest cards (the end of the list), newest first
-  if (!setId) briefs = briefs.slice(-pageSize).reverse();
+  // for a name search, show main-set cards from the newest eras first, then promos, then older eras
+  if (!setId) briefs = briefs.sort(compareBriefs).slice(0, pageSize);
 
   const cards = await mapLimit(briefs, CONCURRENCY, (brief) => getCardById(brief.id));
   return cards.filter((c) => c && c._setDetails?.serie?.id !== 'tcgp');
